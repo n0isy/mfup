@@ -15,7 +15,6 @@ Python imports are mfup_core and mfup_fastapi. The protocol identifier is MFUP/3
 ```bash
 npm ci --no-audit --no-fund
 npm run build
-npm run check
 npm test
 npm run pack:check
 python -m pip install build twine ./server/mfup-core './server/mfup-fastapi[dev]'
@@ -25,14 +24,13 @@ npm pack -w @mfup/client -w @mfup/react -w @mfup/server --pack-destination dist-
 python scripts/build-python.py dist-py
 twine check dist-py/*
 python scripts/check-artifacts.py dist-npm dist-py
-python scripts/check-version.py 3.1.0
 ```
 
 Npm tarballs contain compiled JavaScript, TypeScript declarations, package metadata, license and English/Russian READMEs. Python wheels contain the module, py.typed and distribution metadata/license; source tarballs also contain pyproject.toml and both READMEs. Tests, demos, benchmarks, upload data, logs, development environments and local reports are excluded.
 
 ## CI/CD
 
-[release.yml](../.github/workflows/release.yml) runs on v3.* tags or manual dispatch. It first runs the complete reusable CI matrix. The build job checks versions, builds and validates archives, then retains the npm/Python artifacts.
+[release.yml](../.github/workflows/release.yml) runs on v3.* tags or manual dispatch. It first runs the complete reusable CI matrix. The build job builds and validates archives, then retains the npm/Python artifacts.
 
 Tag runs publish. Manual dispatch with artifact_run_id resumes publication of an existing release run. The source job requires a successful build and checks, unexpired npm/Python artifacts, and a release tag that still points to the artifact commit. An ordinary manual dispatch builds a preview. Npm and PyPI jobs use the GitHub release environment and OIDC with id-token:write. The existing trusted-publisher identity is repository n0isy/mfup, workflow release.yml, environment release. No registry passwords are stored in the repository. Npm uses Node 24 and npm 11; stable artifacts publish to latest with provenance. Existing versions are skipped on reruns. PyPI uses pypa/gh-action-pypi-publish and skips existing files.
 

@@ -1,6 +1,0 @@
-node_modules
-dist
-demo/dist
-benchmarks
-.tmp
-package-lock.json

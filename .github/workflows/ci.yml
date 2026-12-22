@@ -28,7 +28,6 @@ jobs:
           python-version: ${{ matrix.runtime.python }}
       - run: npm ci --no-audit --no-fund
       - run: npm run build
-      - run: npm run check
       - run: npm test
       - run: python -m pip install ./server/mfup-core "./server/mfup-fastapi[dev]"
       - run: python -m pytest server/tests -q

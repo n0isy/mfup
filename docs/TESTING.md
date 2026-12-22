@@ -9,7 +9,6 @@ Use Node 22.13+ and Python 3.10+:
 ```bash
 npm ci --no-audit --no-fund
 npm run build
-npm run check
 npm test
 python -m pip install ./server/mfup-core './server/mfup-fastapi[dev]'
 python -m pytest server/tests -q

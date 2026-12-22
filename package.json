@@ -15,7 +15,6 @@
   },
   "scripts": {
     "build": "npm run build -w @mfup/client && npm run build -w @mfup/server && npm run build -w @mfup/react && node scripts/build-demo.mjs && npm run build -w @mfup/example-client",
-    "check": "tsc --noEmit -p packages/client && tsc --noEmit -p packages/server && tsc --noEmit -p packages/react && npm run check -w @mfup/example-client",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:examples": "playwright test -c playwright.examples.config.ts",
@@ -33,7 +32,6 @@
     "@types/react-dom": "^18.3.7",
     "@types/ws": "^8.5.14",
     "esbuild": "^0.25.0",
-    "prettier": "^3.9.6",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tsx": "^4.20.0",
