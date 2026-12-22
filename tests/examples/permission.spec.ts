@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { holdReceipts } from "../helpers/hold-receipt";
+import { holdReceipts } from "../support/hold-receipt";
 const files = (body: string) =>
   Array.from({ length: 12 }, (_, i) => ({
     name: `existing-${i}.txt`,
@@ -136,7 +136,6 @@ for (const code of ["storage_full", "storage_unavailable"] as const) {
     );
     await expect(zone.getByRole("alert")).not.toContainText("multipart");
     await expect(zone.getByTestId("overwrite-prompt")).toHaveCount(0);
-    await page.waitForTimeout(800);
     expect(posts).toBe(1);
   });
 }

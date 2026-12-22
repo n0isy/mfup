@@ -15,6 +15,14 @@ import { fromFiles } from "./ingestion.js";
 import { baskets, type Work } from "./scheduler.js";
 import { uploadMultipart } from "./upload.js";
 import {
+  defaultWebSocket,
+  systemClock,
+  type Clock,
+  type UploadTransport,
+  type WebSocketFactory,
+  type WebSocketLike,
+} from "./system.js";
+import {
   DEFAULT_RETRIES,
   isRetryable,
   retryDelay,
@@ -38,9 +46,15 @@ export interface SessionOptions extends RetryOptions {
   fetch?: typeof fetch;
   /** Native XHR upload events for smooth in-flight progress. A custom fetch takes precedence. */
   trackUploadProgress?: boolean;
+  /** Data POST transport used with trackUploadProgress. Default: XHR unless a custom fetch is set. */
+  uploadTransport?: UploadTransport;
+  /** Time source for backoff, deadlines and throttling. Default: system clock. */
+  clock?: Clock;
+  /** Control channel factory; null disables it. Default: the global WebSocket, if any. */
+  webSocket?: WebSocketFactory | null;
+  /** Batch request identifiers. Default: crypto.randomUUID(). */
+  createId?: () => string;
 }
-const delay = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms));
 export class MfupSession {
   ticket: Ticket | null;
   private snapshot: Snapshot = {
@@ -61,13 +75,13 @@ export class MfupSession {
   private controllers = new Set<AbortController>();
   private controlControllers = new Set<AbortController>();
   private inFlight = new Map<AbortController, number>();
-  private progressTimer?: ReturnType<typeof setTimeout>;
+  private progressTimer?: unknown;
   private needsStatus = false;
   private recovering = 0;
   private acknowledgedBytes = 0;
   private discoveredBytes = 0;
-  private ws?: WebSocket;
-  private wsTimer?: ReturnType<typeof setTimeout>;
+  private ws?: WebSocketLike;
+  private wsTimer?: unknown;
   private disposed = false;
   private paused = false;
   private cancelled = false;
@@ -102,6 +116,7 @@ export class MfupSession {
     }
   }
   readonly options: SessionOptions;
+  private readonly clock: Clock;
   constructor(options: SessionOptions = {}) {
     validateRetryOptions(options);
     if (
@@ -115,7 +130,14 @@ export class MfupSession {
         "maxReady must be between 1 and 10000",
       );
     this.options = options;
+    this.clock = options.clock ?? systemClock;
     this.ticket = options.ticket ?? null;
+  }
+  private delay(ms: number) {
+    return new Promise<void>((resolve) => this.clock.setTimeout(resolve, ms));
+  }
+  private createId() {
+    return this.options.createId?.() ?? crypto.randomUUID();
   }
   getSnapshot = (): Readonly<Snapshot> => this.snapshot;
   subscribe = (listener: () => void) => {
@@ -148,9 +170,9 @@ export class MfupSession {
       ),
     };
     if (patch.state === "published") {
-      clearTimeout(this.progressTimer);
+      this.clock.clearTimeout(this.progressTimer);
       this.progressTimer = undefined;
-      clearTimeout(this.wsTimer);
+      this.clock.clearTimeout(this.wsTimer);
       this.ws?.close();
     }
     for (const listener of this.listeners) listener();
@@ -183,7 +205,7 @@ export class MfupSession {
     if (controller) this.controlControllers.add(controller);
     let expired = false;
     const timer = controller
-      ? setTimeout(() => {
+      ? this.clock.setTimeout(() => {
           expired = true;
           controller.abort();
         }, this.options.requestTimeoutMs ?? 30000)
@@ -221,8 +243,10 @@ export class MfupSession {
         throw new MfupError("network_error", "Connection failed", 0);
       throw error;
     } finally {
-      clearTimeout(timer);
-      if (controller) this.controlControllers.delete(controller);
+      if (controller) {
+        this.clock.clearTimeout(timer);
+        this.controlControllers.delete(controller);
+      }
     }
   }
   private fail(error: unknown) {
@@ -271,7 +295,7 @@ export class MfupSession {
       this.cancelled = true;
       this.paused = false;
       for (const controller of this.controllers) controller.abort();
-      clearTimeout(this.wsTimer);
+      this.clock.clearTimeout(this.wsTimer);
       this.ws?.close();
     }
     const overwrite =
@@ -370,18 +394,20 @@ export class MfupSession {
     return this.ticket;
   }
   private control() {
+    const open =
+      this.options.webSocket === undefined
+        ? defaultWebSocket()
+        : this.options.webSocket;
     if (
-      typeof WebSocket === "undefined" ||
+      !open ||
       this.disposed ||
       this.cancelled ||
       this.snapshot.state === "published"
     )
       return;
     this.ws?.close();
-    clearTimeout(this.wsTimer);
-    const ws = new WebSocket(
-      this.base().replace(/^http/, "ws") + "/mfup/control",
-    );
+    this.clock.clearTimeout(this.wsTimer);
+    const ws = open(this.base().replace(/^http/, "ws") + "/mfup/control");
     this.ws = ws;
     ws.onopen = () =>
       ws.send(
@@ -403,7 +429,7 @@ export class MfupSession {
         !this.cancelled &&
         this.snapshot.state !== "published"
       )
-        this.wsTimer = setTimeout(() => this.control(), 1000);
+        this.wsTimer = this.clock.setTimeout(() => this.control(), 1000);
     };
     ws.onerror = () => {};
   }
@@ -506,7 +532,7 @@ export class MfupSession {
       this.stopping = false;
       this.update({ error: null, errorInfo: null });
       this.ws?.close();
-      clearTimeout(this.wsTimer);
+      this.clock.clearTimeout(this.wsTimer);
     } catch (error) {
       if (["cancelled", "published"].includes(this.snapshot.state)) {
         this.stopping = false;
@@ -524,11 +550,11 @@ export class MfupSession {
     this.disposed = true;
     this.settle(new MfupError("cancelled", "Upload stopped"));
     for (const controller of this.controlControllers) controller.abort();
-    clearTimeout(this.progressTimer);
+    this.clock.clearTimeout(this.progressTimer);
     this.inFlight.clear();
     for (const controller of this.controllers) controller.abort();
     this.ws?.close();
-    clearTimeout(this.wsTimer);
+    this.clock.clearTimeout(this.wsTimer);
     this.wake();
   }
   private alive() {
@@ -558,8 +584,8 @@ export class MfupSession {
     });
   }
   private async backoff(attempt: number, respectPause = true) {
-    const until = Date.now() + retryDelay(attempt, this.options);
-    while (Date.now() < until) {
+    const until = this.clock.now() + retryDelay(attempt, this.options);
+    while (this.clock.now() < until) {
       this.alive();
       if (respectPause && this.paused) {
         await this.unpaused();
@@ -567,13 +593,13 @@ export class MfupSession {
       }
       await new Promise<void>((resolve) => {
         const wake = () => {
-          clearTimeout(timer);
+          this.clock.clearTimeout(timer);
           this.notifyWaiters.delete(wake);
           resolve();
         };
-        const timer = setTimeout(
+        const timer = this.clock.setTimeout(
           wake,
-          Math.min(until - Date.now(), 2147483647),
+          Math.min(until - this.clock.now(), 2147483647),
         );
         this.notifyWaiters.add(wake);
       });
@@ -603,7 +629,7 @@ export class MfupSession {
     }
   }
   private async send(group: Work[]) {
-    let id = crypto.randomUUID();
+    let id = this.createId();
     let statusEpoch = this.needsStatus ? 0 : this.ticket!.epoch;
     let pending = group;
     for (let attempt = 0; ; attempt++) {
@@ -628,7 +654,7 @@ export class MfupSession {
           });
           let n = 0;
           pending = group.filter((w) => !w.part || !status.received[n++]);
-          id = crypto.randomUUID();
+          id = this.createId();
           this.update({
             confirmedBytes: Math.max(
               this.snapshot.confirmedBytes,
@@ -658,16 +684,18 @@ export class MfupSession {
         const url = this.endpoint(`/batches/${id}`);
         const headers = { "X-MFUP-Epoch": String(this.ticket!.epoch) };
         let receipt: Receipt;
-        if (
-          this.options.trackUploadProgress &&
-          !this.options.fetch &&
-          typeof XMLHttpRequest !== "undefined"
-        ) {
+        const transport = this.options.trackUploadProgress
+          ? (this.options.uploadTransport ??
+            (!this.options.fetch && typeof XMLHttpRequest !== "undefined"
+              ? uploadMultipart
+              : undefined))
+          : undefined;
+        if (transport) {
           const pendingBytes = pending.reduce(
             (sum, w) => sum + (w.part?.[4] ?? 0),
             0,
           );
-          receipt = await uploadMultipart(
+          receipt = await transport(
             url,
             form,
             { ...this.headers(), ...headers },
@@ -679,7 +707,7 @@ export class MfupSession {
                 Math.floor(pendingBytes * fraction),
               );
               if (!this.progressTimer)
-                this.progressTimer = setTimeout(() => {
+                this.progressTimer = this.clock.setTimeout(() => {
                   this.progressTimer = undefined;
                   this.update();
                 }, 50);
@@ -863,9 +891,9 @@ export class MfupSession {
           files++;
           bytes += file.size;
           this.discoveredBytes = bytes;
-          if (Date.now() >= scanUpdateAt) {
+          if (this.clock.now() >= scanUpdateAt) {
             this.update({ discovered: files, totalBytes: bytes });
-            scanUpdateAt = Date.now() + 50;
+            scanUpdateAt = this.clock.now() + 50;
           }
           for (
             let offset = 0;
@@ -895,7 +923,7 @@ export class MfupSession {
         await this.unpaused();
         if (queue.length && active.size < limits.concurrency) {
           if (!ended && queue.length < maxReady)
-            await delay(this.options.batchDelayMs ?? 8);
+            await this.delay(this.options.batchDelayMs ?? 8);
           const groups = baskets(
             queue,
             limits.concurrency - active.size,
@@ -957,7 +985,7 @@ export class MfupSession {
       this.alive();
       if (this.snapshot.overwriteRequired) {
         this.update({ state: "waiting" });
-        await delay(250);
+        await this.delay(250);
         const remote = await this.retryRequest(() => this.refresh());
         if (remote.state === "published") {
           this.update({ state: "published" });

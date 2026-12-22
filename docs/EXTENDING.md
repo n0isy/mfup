@@ -134,6 +134,35 @@ Render at most one overwrite prompt and one operational error per upload. `setOv
 
 The SDK owns the source iterator and at most 10000 pending work records, including active baskets. Enumeration stops at that high-water mark and resumes at 5000, and also stops during retry backoff or a held error. `maxReady` can lower the bound (1–10000); its low-water mark is half that value. Confirmed File/entry references are released. Consumers must pass the source directly and must not collect or retain a duplicate entries/File list. After exhaustion or an operational error, `upload()` rejects but the SDK retains the bounded pending stream. Call `session.retry()` (React `retry()`) without a source to continue after the cause is resolved. Cancel/dispose release the retained transfer. A page reload destroys in-memory access; only that case requires source selection again.
 
+## Injected dependencies
+
+Every option below is optional; the default is the behavior without it. Production code and tests use the same entry points (`MfupSession`, `createMfup`/`Engine`, `MfupEngine`/`create_app`/`Engine`), so applications can supply their own time source, transport or storage access.
+
+| Client `SessionOptions` | Default                                     | Used for                                                                 |
+| ----------------------- | ------------------------------------------- | ------------------------------------------------------------------------ |
+| clock                   | `systemClock` (Date.now and timers)         | Backoff, control deadlines, WebSocket reconnect, batching and throttling |
+| webSocket               | Global WebSocket; `null` disables the channel | Control channel factory `(url) => WebSocketLike`                         |
+| uploadTransport         | XHR when available and no custom fetch      | Data POSTs with `trackUploadProgress: true`; reports the sent fraction   |
+| createId                | `crypto.randomUUID()`                       | Batch request identifiers                                                |
+
+| Node server `Options` | Default                         | Used for                                                     |
+| --------------------- | ------------------------------- | ------------------------------------------------------------ |
+| clock                 | `systemClock`                   | Expiry, `sweep()` without an argument, sweep timer, deadlines |
+| files                 | `nodeFiles` (`node:fs`)         | Staged payload creation, part writes at an offset, publication moves |
+| openDatabase          | `openSqlite` (`new DatabaseSync`) | Opening `metadata.sqlite`                                    |
+| requestTimeoutMs      | 30000                           | Idle deadline of a data POST                                 |
+| subscribeTimeoutMs    | 5000                            | First WebSocket subscribe message                            |
+
+| Python                                | Default                                   | Used for                                                     |
+| ------------------------------------- | ----------------------------------------- | ------------------------------------------------------------ |
+| `Engine(clock=)`, `MfupConfig.clock`  | `SystemClock`: `now_ms()`, async `sleep()` | Expiry, `sweep()` without an argument, adapter sweep interval |
+| `Engine(files=)`, `MfupConfig.files`  | `LocalFiles`: `create`, `open_writer`, `replace` | Staged payload creation, part writes at an offset, publication moves |
+| `Engine(connect=)`, `MfupConfig.connect` | `connect_sqlite(path)`                    | Opening `metadata.sqlite`; must return an autocommit connection usable from other threads |
+| `MfupConfig.request_timeout_ms`       | 30000                                     | Wait for the next chunk of a data POST                       |
+| `MfupConfig.subscribe_timeout_ms`     | 5000                                      | First WebSocket subscribe message                            |
+
+The defaults are exported as `systemClock` from `@mfup/client`, `systemClock`, `nodeFiles` and `openSqlite` from `@mfup/server`, and `SystemClock`, `LocalFiles` and `connect_sqlite` from `mfup_core`, so an implementation can wrap them. These options are not read from environment variables. Timeouts are positive integers.
+
 ## Standalone configuration
 
 Node configFromEnv loads hooks such as `./hooks.mjs#authorize` or `package#export`; without a fragment it uses the default export. Relative paths are resolved from cwd. Run `mfup-server` from the Node installation.

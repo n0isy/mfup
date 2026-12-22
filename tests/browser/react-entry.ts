@@ -7,9 +7,12 @@ export async function runReact(target: string) {
   document.body.append(mount);
   const root = createRoot(mount);
   let api: ReturnType<typeof useMfupUpload>;
-  let ready!: () => void;
+  let ready!: () => void, published!: () => void;
   const mounted = new Promise<void>((resolve) => {
     ready = resolve;
+  });
+  const rendered = new Promise<void>((resolve) => {
+    published = resolve;
   });
   let sessions = 0;
   const transport: typeof fetch = async (input, init) => {
@@ -20,14 +23,26 @@ export async function runReact(target: string) {
   function Component() {
     api = useMfupUpload({ targetDir: target, fetch: transport });
     useEffect(() => ready(), []);
+    const state = api.snapshot?.state;
+    useEffect(() => {
+      if (state === "published") published();
+    }, [state]);
     return createElement("output", null, api.snapshot?.state ?? "idle");
   }
   root.render(createElement(StrictMode, null, createElement(Component)));
   try {
     await mounted;
     await api!.start([new File(["react"], "react.txt", { lastModified: 1 })]);
-    for (let i = 0; i < 100 && api!.snapshot?.state !== "published"; i++)
-      await new Promise((r) => setTimeout(r, 10));
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      rendered,
+      new Promise<never>((_, reject) => {
+        limit = setTimeout(
+          () => reject(new Error("React did not render the published state")),
+          15000,
+        );
+      }),
+    ]).finally(() => clearTimeout(limit));
     return {
       sessions,
       state: api!.snapshot?.state,

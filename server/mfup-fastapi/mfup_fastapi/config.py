@@ -20,6 +20,9 @@ def resolve_hook(value):
     return hook
 
 
+ADAPTER_OPTIONS = ("prefix", "sweep_interval_ms", "request_timeout_ms", "subscribe_timeout_ms")
+
+
 @dataclass
 class MfupConfig:
     base_dir: str | Path
@@ -35,6 +38,11 @@ class MfupConfig:
     client_publish: bool = True
     prefix: str = ""
     on_error: Any = None
+    request_timeout_ms: int = 30000
+    subscribe_timeout_ms: int = 5000
+    clock: Any = None
+    files: Any = None
+    connect: Any = None
 
     def engine_options(self):
         self.prefix = self.prefix.rstrip("/")
@@ -43,7 +51,7 @@ class MfupConfig:
         result = {
             f.name: getattr(self, f.name)
             for f in fields(self)
-            if f.name not in ("prefix", "sweep_interval_ms")
+            if f.name not in ADAPTER_OPTIONS
         }
         for name in ("authorize", "map_file", "on_committed"):
             result[name] = resolve_hook(result[name])
@@ -51,6 +59,10 @@ class MfupConfig:
             raise ValueError("MFUP_AUTHORIZE is required")
         if type(self.sweep_interval_ms) is not int or self.sweep_interval_ms < 0:
             raise ValueError("Invalid sweep_interval_ms")
+        for name in ("request_timeout_ms", "subscribe_timeout_ms"):
+            value = getattr(self, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"Invalid {name}")
         return result
 
     @classmethod

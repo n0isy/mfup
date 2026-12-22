@@ -19,6 +19,7 @@ import {
   relativePath,
   publishedDirectory,
 } from "./store.js";
+import { nodeFiles, systemClock, type Clock, type FileOps } from "./system.js";
 
 import type {
   Options,
@@ -108,8 +109,10 @@ export class Engine {
   readonly store: Store;
   readonly limits: Limits;
   readonly options: Options;
+  readonly clock: Clock;
+  readonly files: FileOps;
   private runtimes = new Map<string, Runtime>();
-  private timer?: ReturnType<typeof setInterval>;
+  private timer?: unknown;
   private closed = false;
   private publishLock = new Mutex();
   private cleanups = new Set<Promise<void>>();
@@ -140,7 +143,14 @@ export class Engine {
       options.maxContextBytes ?? 65536,
     ])
       integer(value);
-    this.store = new Store(this.options.baseDir);
+    for (const value of [options.requestTimeoutMs, options.subscribeTimeoutMs])
+      check(
+        value === undefined || (Number.isSafeInteger(value) && value > 0),
+        "bad_config",
+      );
+    this.clock = options.clock ?? systemClock;
+    this.files = options.files ?? nodeFiles;
+    this.store = new Store(this.options.baseDir, options.openDatabase);
     try {
       this.store.run(
         "INSERT OR IGNORE INTO settings(key,value) VALUES('partBytes',?)",
@@ -163,10 +173,10 @@ export class Engine {
       recursive: true,
     });
     if (options.sweepIntervalMs !== 0) {
-      this.timer = setInterval(() => {
+      this.timer = this.clock.setInterval(() => {
         void this.sweep().catch(() => {});
       }, options.sweepIntervalMs ?? 60000);
-      this.timer.unref();
+      (this.timer as { unref?: () => void } | undefined)?.unref?.();
     }
   }
   private runtime(id: string): Runtime {
@@ -208,7 +218,7 @@ export class Engine {
   private touch(id: string) {
     this.store.run(
       "UPDATE sessions SET expires=? WHERE id=?",
-      Date.now() + (this.options.ttlMs ?? 86400000),
+      this.clock.now() + (this.options.ttlMs ?? 86400000),
       id,
     );
   }
@@ -302,7 +312,7 @@ export class Engine {
         meta,
         maxFiles,
         maxBytes,
-        Date.now() + (this.options.ttlMs ?? 86400000),
+        this.clock.now() + (this.options.ttlMs ?? 86400000),
         base,
         Number(Boolean(this.options.mapFile)),
         Number(auto),
@@ -940,10 +950,7 @@ export class Engine {
       batch.signature = signature;
       batch.entries = files.map((item) => {
         const filePath = this.payload(batch.sid, item[0]);
-        if (!fs.existsSync(filePath)) {
-          const fd = fs.openSync(filePath, "wx");
-          fs.closeSync(fd);
-        }
+        if (!fs.existsSync(filePath)) this.files.createFile(filePath);
         return {
           item,
           filePath,
@@ -1320,7 +1327,7 @@ export class Engine {
                 if (fs.statSync(dest).isDirectory())
                   await fsp.rm(dest, { recursive: true, force: true });
               }
-              await fsp.rename(source, dest);
+              await this.files.rename(source, dest);
             } else check(fs.existsSync(dest), "missing_payload", 409);
           }
         }
@@ -1386,7 +1393,7 @@ export class Engine {
     } else await cleanup();
     return this.snapshot(id);
   }
-  async sweep(now = Date.now()) {
+  async sweep(now = this.clock.now()) {
     const candidates = this.store.all<{ id: string }>(
       "SELECT id FROM sessions WHERE expires<=?",
       now,
@@ -1426,7 +1433,7 @@ export class Engine {
   async close() {
     if (this.closed) return;
     this.closed = true;
-    clearInterval(this.timer);
+    this.clock.clearInterval(this.timer);
     const all = [...this.runtimes.values()].flatMap((r) => [...r.active]);
     for (const a of all) a.abort();
     await Promise.all(all.map((a) => a.done));

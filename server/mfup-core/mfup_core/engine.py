@@ -12,13 +12,13 @@ import re
 import secrets
 import shutil
 import sqlite3
-import time
 import unicodedata
 import uuid
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
 from .contracts import Authorize, MapFile, OnCommitted, StagedFile
+from .system import LocalFiles, SystemClock, connect_sqlite
 
 
 class ProtocolError(Exception):
@@ -130,8 +130,13 @@ class Engine:
         max_meta_bytes=16384,
         max_context_bytes=65536,
         on_error=None,
+        clock=None,
+        files=None,
+        connect=None,
     ):
         self.base = Path(base_dir).resolve()
+        self.clock = SystemClock() if clock is None else clock
+        self.files = LocalFiles() if files is None else files
         self.authorize, self.map_file, self.on_committed = authorize, map_file, on_committed
         self.ttl_ms = ttl_ms
         check(callable(authorize), "missing_authorize")
@@ -156,9 +161,7 @@ class Engine:
         self.base.mkdir(parents=True, exist_ok=True)
         (self.base / "staging").mkdir(exist_ok=True)
         (self.base / "published").mkdir(exist_ok=True)
-        self.db = sqlite3.connect(
-            self.base / "metadata.sqlite", isolation_level=None, check_same_thread=False
-        )
+        self.db = (connect_sqlite if connect is None else connect)(self.base / "metadata.sqlite")
         self.db.row_factory = sqlite3.Row
         try:
             self.db.executescript("""PRAGMA busy_timeout=1000; PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
@@ -280,7 +283,7 @@ END;
 
     def touch(self, sid):
         self.db.execute(
-            "UPDATE sessions SET expires=? WHERE id=?", (int(time.time() * 1000) + self.ttl_ms, sid)
+            "UPDATE sessions SET expires=? WHERE id=?", (self.clock.now_ms() + self.ttl_ms, sid)
         )
 
     def report(self, hook, sid, error):
@@ -348,7 +351,7 @@ END;
                     meta,
                     max_files,
                     max_bytes,
-                    int(time.time() * 1000) + self.ttl_ms,
+                    self.clock.now_ms() + self.ttl_ms,
                     str(base),
                     int(self.map_file is not None),
                     int(auto),
@@ -887,7 +890,7 @@ END;
             for p in files:
                 file_path = self.payload(sid, p[0])
                 if not file_path.exists():
-                    file_path.touch(exist_ok=False)
+                    self.files.create(file_path)
                 skip = bool(
                     self.db.execute(
                         "SELECT 1 FROM parts WHERE sid=? AND path=? AND offset=?", (sid, p[0], p[3])
@@ -1210,7 +1213,7 @@ END;
                             )
                             if dest.is_dir():
                                 shutil.rmtree(dest)
-                        source.replace(dest)
+                        self.files.replace(source, dest)
                     else:
                         check(dest.exists(), "missing_payload", 409)
             # The persisted plan and source/destination presence recover partial moves.
@@ -1286,7 +1289,7 @@ END;
         return self.snapshot(sid)
 
     async def sweep(self, now=None):
-        now = int(time.time() * 1000) if now is None else now
+        now = self.clock.now_ms() if now is None else now
         candidates = list(self.db.execute("SELECT id FROM sessions WHERE expires<=?", (now,)))
         removed = 0
         for (sid,) in candidates:

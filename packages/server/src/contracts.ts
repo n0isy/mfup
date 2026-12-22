@@ -1,3 +1,4 @@
+import type { Clock, FileOps, OpenDatabase } from "./system.js";
 export type Awaitable<T> = T | Promise<T>;
 export interface RequestContext {
   client?: string;
@@ -70,4 +71,14 @@ export interface Options {
     sessionId: string;
     error: unknown;
   }) => void;
+  /** Idle deadline of a data POST, in milliseconds. Default: 30000. */
+  requestTimeoutMs?: number;
+  /** Deadline for the first WebSocket subscribe message, in milliseconds. Default: 5000. */
+  subscribeTimeoutMs?: number;
+  /** Time source for expiry, sweeping and timers. Default: system clock. */
+  clock?: Clock;
+  /** Staged payload file operations. Default: node:fs. */
+  files?: FileOps;
+  /** Opens the metadata database. Default: new DatabaseSync(file). */
+  openDatabase?: OpenDatabase;
 }

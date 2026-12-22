@@ -1,5 +1,4 @@
 import type { IncomingMessage, ServerResponse, Server } from "node:http";
-import * as fs from "node:fs";
 import { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import Busboy from "busboy";
@@ -154,7 +153,9 @@ export class MfupServer {
       batchId,
       () => req.destroy(),
     );
-    req.setTimeout(30000, () => req.destroy(new Error("request_timeout")));
+    req.setTimeout(this.engine.options.requestTimeoutMs ?? 30000, () =>
+      req.destroy(new Error("request_timeout")),
+    );
     let parser: ReturnType<typeof Busboy> | undefined;
     const writes: Promise<void>[] = [];
     try {
@@ -229,11 +230,7 @@ export class MfupServer {
                   done();
                 },
               })
-            : fs.createWriteStream(entry.filePath, {
-                flags: "r+",
-                start: entry.item[3],
-                highWaterMark: 256 * 1024,
-              });
+            : this.engine.files.openWriter(entry.filePath, entry.item[3]);
           streams.add(output);
           file.on("data", (chunk: Buffer) => {
             length += chunk.length;
@@ -308,16 +305,17 @@ export class MfupServer {
         return;
       this.sockets.handleUpgrade(req, socket, head, (ws) => {
         let unsubscribe: (() => unknown) | undefined;
-        const timer = setTimeout(
+        const clock = this.engine.clock;
+        const timer = clock.setTimeout(
           () => ws.close(1008, "subscribe_required"),
-          5000,
+          this.engine.options.subscribeTimeoutMs ?? 5000,
         );
         ws.once("message", (raw) => {
           try {
             const msg = JSON.parse(raw.toString());
             check(msg.type === "subscribe", "bad_message");
             this.engine.authenticate(msg.id, msg.token);
-            clearTimeout(timer);
+            clock.clearTimeout(timer);
             unsubscribe = this.engine.subscribe(msg.id, (state) => {
               if (ws.readyState === WebSocket.OPEN)
                 ws.send(JSON.stringify(state));
@@ -327,7 +325,7 @@ export class MfupServer {
           }
         });
         ws.once("close", () => {
-          clearTimeout(timer);
+          clock.clearTimeout(timer);
           unsubscribe?.();
         });
         ws.on("error", () => {});

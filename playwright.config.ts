@@ -4,7 +4,7 @@ export default defineConfig({
   timeout: 60000,
   expect: { timeout: 15000 },
   workers: 1,
-  retries: process.env.CI ? 1 : 0,
+  retries: 0,
   use: {
     baseURL: process.env.MFUP_E2E_URL ?? "http://127.0.0.1:20063",
     trace: "retain-on-failure",

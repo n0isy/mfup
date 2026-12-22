@@ -130,7 +130,9 @@ class MfupEngine:
                 queue.put_nowait(state)
 
             try:
-                message = await asyncio.wait_for(ws.receive_json(), 5)
+                message = await asyncio.wait_for(
+                    ws.receive_json(), self.config.subscribe_timeout_ms / 1000
+                )
                 check(message.get("type") == "subscribe", "bad_message")
                 engine.authenticate(message.get("id"), message.get("token"))
                 unsubscribe = engine.subscribe(message["id"], update)
@@ -164,7 +166,7 @@ class MfupEngine:
 
         async def sweep():
             while True:
-                await asyncio.sleep(self.config.sweep_interval_ms / 1000)
+                await self.engine.clock.sleep(self.config.sweep_interval_ms / 1000)
                 try:
                     await self.engine.sweep()
                 except Exception as exc:
@@ -227,7 +229,9 @@ class MfupEngine:
             stream = request.stream().__aiter__()
             while True:
                 try:
-                    chunk = await asyncio.wait_for(stream.__anext__(), 30)
+                    chunk = await asyncio.wait_for(
+                        stream.__anext__(), self.config.request_timeout_ms / 1000
+                    )
                 except StopAsyncIteration:
                     break
                 except asyncio.TimeoutError:
@@ -275,8 +279,9 @@ class MfupEngine:
                                 entry = batch["entries"][count]
                                 expected = entry["item"][4]
                                 if not entry["skip"]:
-                                    output = open(entry["filePath"], "r+b")
-                                    output.seek(entry["item"][3])
+                                    output = self.engine.files.open_writer(
+                                        entry["filePath"], entry["item"][3]
+                                    )
                             count += 1
                     elif name == "part_data":
                         data = memoryview(event[1])[event[2] : event[3]]

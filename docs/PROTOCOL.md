@@ -62,7 +62,7 @@ Server state is `uploading -> committed -> publishing -> published`, or `cancell
 
 A remote snapshot contains `id`, `epoch`, `state`, `files`, `bytes`, `asks`, `published`, `overwrite`, `overwriteRequired`, `error`, `clientPublish` and `processing`. Processing is `none`, `pending`, `running`, `done` or `failed`. A failed processing hook leaves accepted files committed and reports `processing: "failed"`; it does not turn an accepted commit into a failed upload.
 
-The client opens `/mfup/control` and sends `{ "type": "subscribe", "id": "...", "token": "..." }` within five seconds. The server sends complete snapshots. The SDK reconnects the control socket after an interruption; HTTP GET also retrieves current state. WebSocket does not carry file data or state-changing answers.
+The client opens `/mfup/control` and sends `{ "type": "subscribe", "id": "...", "token": "..." }` within five seconds by default (`subscribeTimeoutMs` / `subscribe_timeout_ms`). The server sends complete snapshots. The SDK reconnects the control socket after an interruption; HTTP GET also retrieves current state. WebSocket does not carry file data or state-changing answers.
 
 Resume drains admitted data requests and advances the epoch. New data requests must carry that epoch. The server enforces the concurrency limit independently of the client scheduler. File listing pages contain at most 256 files; a large file can have a long offsets list. Metadata space is proportional to files plus ranges.
 

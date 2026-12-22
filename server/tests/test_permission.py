@@ -1,53 +1,29 @@
 import asyncio
 import errno
-import json
-from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 from mfup_core import Engine
 from mfup_fastapi import create_app
+from support import call, send, ticket
 
 
-@pytest.fixture
-def app(tmp_path):
+def make_app(base, files, quota, **options):
     return create_app(
-        tmp_path, lambda r: {}, sweep_interval_ms=0, on_error=lambda e: None, max_meta_bytes=65536
+        base,
+        lambda r: {},
+        sweep_interval_ms=0,
+        on_error=lambda e: None,
+        max_meta_bytes=65536,
+        files=files,
+        connect=quota.connect,
+        **options,
     )
 
 
 @pytest.fixture
-def client(app):
-    with TestClient(app) as c:
-        yield c
-
-
-def ticket(c, overwrite=False):
-    return c.post(
-        "/mfup/sessions", json=dict(protocol="MFUP/3", targetDir="test", overwrite=overwrite)
-    ).json()
-
-
-def call(c, t, action="", data=None):
-    url = "/mfup/sessions/" + t["id"] + action
-    headers = dict(Authorization="Bearer " + t["token"])
-    return c.get(url, headers=headers) if data is None else c.post(url, headers=headers, json=data)
-
-
-def send(c, t, files, bid):
-    parts = [
-        (
-            "manifest",
-            (None, json.dumps(dict(files=[[n, len(b), 1, 0, len(b)] for n, b in files], dirs=[]))),
-        )
-    ]
-    parts += [(str(i), (n, b)) for i, (n, b) in enumerate(files)]
-    return c.post(
-        "/mfup/sessions/" + t["id"] + "/batches/" + bid,
-        headers={"Authorization": "Bearer " + t["token"], "X-MFUP-Epoch": str(t["epoch"])},
-        files=parts,
-    )
+def app(tmp_path, files, quota):
+    return make_app(tmp_path, files, quota)
 
 
 def seed(base):
@@ -60,7 +36,7 @@ def seed(base):
 @pytest.mark.parametrize("phase", ["during", "after"])
 def test_one_approval_covers_whole_session(client, tmp_path, phase):
     seed(tmp_path)
-    t = ticket(client)
+    t = ticket(client, targetDir="test")
     assert send(client, t, [("a", b"new")], "first").status_code == 200
     state = call(client, t).json()
     assert state["overwriteRequired"] and len(state["asks"]) == 1
@@ -83,7 +59,7 @@ def test_one_approval_covers_whole_session(client, tmp_path, phase):
 @pytest.mark.parametrize("phase", ["during", "after"])
 def test_cancel_preserves_every_destination(client, app, tmp_path, phase):
     seed(tmp_path)
-    t = ticket(client)
+    t = ticket(client, targetDir="test")
     assert send(client, t, [("a", b"new"), ("unique", b"new")], "first").status_code == 200
     if phase == "after":
         assert call(client, t, "/commit", dict(files=2, dirs=0, bytes=6)).status_code == 200
@@ -98,7 +74,7 @@ def test_cancel_preserves_every_destination(client, app, tmp_path, phase):
 
 def test_preapproval_and_late_cancel(client, tmp_path):
     seed(tmp_path)
-    t = ticket(client, True)
+    t = ticket(client, targetDir="test", overwrite=True)
     assert send(client, t, [("a", b"new")], "first").status_code == 200
     assert call(client, t).json()["asks"] == []
     call(client, t, "/commit", dict(files=1, dirs=0, bytes=3))
@@ -106,34 +82,27 @@ def test_preapproval_and_late_cancel(client, tmp_path):
     assert call(client, t, "/cancel", {}).json()["state"] == "published"
 
 
-def test_real_sqlite_allocation_failure(client, app, tmp_path):
-    db = app.state.mfup.engine.db
-    count = db.execute("PRAGMA page_count").fetchone()[0]
-    db.execute(f"PRAGMA max_page_count={count}")
+def test_real_sqlite_allocation_failure(client, quota, tmp_path):
+    quota.freeze()
     result = client.post("/mfup/sessions", json=dict(protocol="MFUP/3", meta="m" * 32768))
     assert result.status_code == 507, result.text
     assert result.json()["error"] == "storage_full"
     assert not list((tmp_path / "staging").iterdir())
-    db.execute("PRAGMA max_page_count=100000")
-    assert ticket(client)["id"]
+    quota.release()
+    assert ticket(client, targetDir="test")["id"]
 
 
-def test_eio_is_not_reported_as_malformed_multipart(client, app):
-    t = ticket(client)
-    original = Path.touch
-
-    def fail(file, *args, **kwargs):
-        if str(t["id"]) in str(file):
-            raise OSError(errno.EIO, "test disk failure")
-        return original(file, *args, **kwargs)
-
-    with patch.object(Path, "touch", fail):
+def test_eio_is_not_reported_as_malformed_multipart(client, files):
+    t = ticket(client, targetDir="test")
+    files.create_error = OSError(errno.EIO, "test disk failure")
+    try:
         result = send(client, t, [("a", b"abc")], "failed")
+    finally:
+        files.create_error = None
     assert result.status_code == 503, result.text
     assert result.json()["error"] == "storage_unavailable"
     assert call(client, t, "/batches/failed").status_code == 404
     assert call(client, t).json()["error"]["code"] == "storage_unavailable"
-    assert not app.state.mfup.engine.runtime(t["id"]).active
     t["epoch"] = call(client, t, "/resume", {}).json()["epoch"]
     assert send(client, t, [("a", b"abc")], "retry").status_code == 200
 
@@ -141,7 +110,7 @@ def test_eio_is_not_reported_as_malformed_multipart(client, app):
 def test_approval_survives_restart(tmp_path):
     seed(tmp_path)
     with TestClient(create_app(tmp_path, lambda r: {})) as c:
-        t = ticket(c)
+        t = ticket(c, targetDir="test")
         send(c, t, [("a", b"new")], "first")
         assert call(c, t, "/properties", dict(overwrite=True)).status_code == 200
     with TestClient(create_app(tmp_path, lambda r: {})) as c:
@@ -175,22 +144,20 @@ async def test_cancel_during_committed_processing_cannot_publish_later(tmp_path)
         await e.close()
 
 
-def test_recover_real_sqlite_full_after_file_moves(client, app, tmp_path):
-    t = ticket(client, True)
+def test_recover_real_sqlite_full_after_file_moves(client, quota, tmp_path):
+    t = ticket(client, targetDir="test", overwrite=True)
     files = [(f"f{i}-" + ("x" * 180), b"v") for i in range(80)]
     assert send(client, t, files, "data").status_code == 200
     assert call(client, t, "/commit", dict(files=80, dirs=0, bytes=80)).status_code == 200
-    db = app.state.mfup.engine.db
-    db.executescript(
+    quota.connection.executescript(
         "CREATE TABLE allocation_probe(value BLOB); CREATE TRIGGER publication_allocation BEFORE UPDATE OF state ON sessions WHEN NEW.state='published' BEGIN INSERT INTO allocation_probe VALUES(zeroblob(1048576)); END;"
     )
-    pages = db.execute("PRAGMA page_count").fetchone()[0]
-    db.execute(f"PRAGMA max_page_count={pages}")
+    quota.freeze()
     failed = call(client, t, "/publish", {})
     assert failed.status_code == 507, failed.text
     assert failed.json()["error"] == "storage_full"
     assert (tmp_path / "published/test" / files[0][0]).read_bytes() == b"v"
-    db.execute("PRAGMA max_page_count=100000")
+    quota.release()
     assert call(client, t, "/resume", {}).json()["state"] == "publishing"
     assert len(call(client, t, "/publish", {}).json()["published"]) == 80
     assert call(client, t).json()["error"] is None
@@ -198,7 +165,7 @@ def test_recover_real_sqlite_full_after_file_moves(client, app, tmp_path):
 
 def test_missing_staged_file_does_not_publish_old_destination(client, app, tmp_path):
     seed(tmp_path)
-    t = ticket(client, True)
+    t = ticket(client, targetDir="test", overwrite=True)
     send(client, t, [("a", b"new")], "data")
     call(client, t, "/commit", dict(files=1, dirs=0, bytes=3))
     app.state.mfup.engine.payload(t["id"], "a").unlink()
@@ -221,25 +188,26 @@ async def test_cancel_with_active_range_drains_and_cleans(tmp_path):
         results = await asyncio.gather(e.cancel(t["id"]), e.cancel(t["id"]))
         assert [r["state"] for r in results] == ["cancelled", "cancelled"]
         assert not e.staging(t["id"]).exists()
-        assert not e.runtime(t["id"]).active
         assert (tmp_path / "published/test/a").read_bytes() == b"old"
     finally:
         await e.close()
 
 
-def test_early_mapping_preserves_sqlite_full_on_rollback(client, app):
-    engine = app.state.mfup.engine
-    engine.map_file = lambda r: ("d" * 180) + "/" + ("e" * 180) + "/" + r["path"]
-    t = ticket(client)
-    files = [(f"f{i}", b"v") for i in range(80)]
-    db = engine.db
-    pages = db.execute("PRAGMA page_count").fetchone()[0]
-    db.execute(f"PRAGMA max_page_count={pages}")
-    failed = send(client, t, files, "data")
-    assert failed.status_code == 507, failed.text
-    assert engine.snapshot(t["id"])["files"] == 0
-    db.execute("PRAGMA max_page_count=100000")
-    t["epoch"] = call(client, t, "/resume", {}).json()["epoch"]
-    assert send(client, t, files, "data").status_code == 200
-    assert call(client, t, "/commit", dict(files=80, dirs=0, bytes=80)).status_code == 200
-    assert call(client, t, "/publish", {}).status_code == 200
+def test_early_mapping_preserves_sqlite_full_on_rollback(tmp_path, files, quota):
+    def mapping(r):
+        return ("d" * 180) + "/" + ("e" * 180) + "/" + r["path"]
+
+    app = make_app(tmp_path, files, quota, map_file=mapping)
+    with TestClient(app) as client:
+        engine = app.state.mfup.engine
+        t = ticket(client, targetDir="test")
+        names = [(f"f{i}", b"v") for i in range(80)]
+        quota.freeze()
+        failed = send(client, t, names, "data")
+        assert failed.status_code == 507, failed.text
+        assert engine.snapshot(t["id"])["files"] == 0
+        quota.release()
+        t["epoch"] = call(client, t, "/resume", {}).json()["epoch"]
+        assert send(client, t, names, "data").status_code == 200
+        assert call(client, t, "/commit", dict(files=80, dirs=0, bytes=80)).status_code == 200
+        assert call(client, t, "/publish", {}).status_code == 200

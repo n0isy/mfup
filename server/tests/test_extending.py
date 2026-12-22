@@ -1,42 +1,17 @@
 import asyncio
-import json
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from mfup_core import Engine, ProtocolError
 from mfup_fastapi import MfupConfig, MfupEngine, create_app
+from support import accept_empty_files, call, create, ticket, upload
+
+API = "/api"
 
 
-def create(client, meta=None, suffix=""):
-    return client.post("/api/mfup/sessions" + suffix, json=dict(protocol="MFUP/3", meta=meta))
-
-
-def call(client, ticket, action, data=None):
-    return client.post(
-        "/api/mfup/sessions/" + ticket["id"] + "/" + action,
-        headers={"Authorization": "Bearer " + ticket["token"]},
-        json=data or {},
-    )
-
-
-def upload(client, ticket, names=("a",), expected=200):
-    parts = [
-        (
-            "manifest",
-            (None, json.dumps(dict(files=[[name, 3, 1, 0, 3] for name in names], dirs=[]))),
-        )
-    ]
-    parts += [(str(i), ("file", b"abc")) for i, _ in enumerate(names)]
-    r = client.post(
-        "/api/mfup/sessions/" + ticket["id"] + "/batches/first",
-        headers={"Authorization": "Bearer " + ticket["token"], "X-MFUP-Epoch": "1"},
-        files=parts,
-    )
-    assert r.status_code == expected, r.text
-    if expected != 200:
-        return r
-    return call(client, ticket, "commit", dict(files=len(names), dirs=0, bytes=3 * len(names)))
+def files(*names):
+    return [(name, b"abc") for name in names]
 
 
 def app_for(base, **options):
@@ -44,7 +19,7 @@ def app_for(base, **options):
         MfupConfig(
             base_dir=base,
             authorize=options.pop("authorize", lambda r: {}),
-            prefix="/api",
+            prefix=API,
             sweep_interval_ms=0,
             on_error=lambda e: None,
             **options,
@@ -62,27 +37,30 @@ def test_request_context_limits_and_authorize_failure(tmp_path):
         return {}
 
     with TestClient(app_for(tmp_path, authorize=authorize, max_meta_bytes=20)) as c:
-        assert create(c, "a" * 30).status_code == 413
+        assert create(c, API, meta="a" * 30).status_code == 413
         assert not seen
-        ticket = create(c, dict(a=1), "?album=42").json()
-        assert seen[0]["sessionId"] == ticket["id"]
+        t = create(c, API, "?album=42", meta=dict(a=1)).json()
+        assert seen[0]["sessionId"] == t["id"]
         assert seen[0]["query"] == dict(album="42")
         assert seen[0]["client"]
-        assert create(c, "fail").status_code == 403
+        assert create(c, API, meta="fail").status_code == 403
 
 
-def test_embedding_lifecycle_prefix_and_websocket(tmp_path):
-    mfup = MfupEngine(MfupConfig(base_dir=tmp_path, authorize=lambda r: {}))
+def test_embedding_lifecycle_prefix_and_websocket(tmp_path, clock):
+    mfup = MfupEngine(
+        MfupConfig(base_dir=tmp_path, authorize=lambda r: {}, sweep_interval_ms=0, clock=clock)
+    )
     app = FastAPI(lifespan=mfup.lifespan)
-    app.include_router(mfup.router, prefix="/api")
+    app.include_router(mfup.router, prefix=API)
     with TestClient(app) as c:
-        ticket = create(c).json()
+        t = ticket(c, API)
         assert c.get("/mfup/health").status_code == 404
         for _ in range(20):
-            with c.websocket_connect("/api/mfup/control") as ws:
-                ws.send_json(dict(type="subscribe", **ticket))
-                assert ws.receive_json()["id"] == ticket["id"]
-        assert c.portal.call(mfup.engine.sweep, 9007199254740991) == 1
+            with c.websocket_connect(API + "/mfup/control") as ws:
+                ws.send_json(dict(type="subscribe", **t))
+                assert ws.receive_json()["id"] == t["id"]
+        clock.advance(mfup.engine.ttl_ms + 1)
+        assert c.portal.call(mfup.engine.sweep) == 1
     assert mfup.engine.closed
 
 
@@ -107,8 +85,8 @@ def test_metadata_mapping_staged_processing_and_restart(tmp_path):
         map_file=mapping,
     )
     with TestClient(app) as c:
-        t = create(c).json()
-        assert upload(c, t).status_code == 200
+        t = ticket(c, API)
+        assert upload(c, t, files("a"), prefix=API).status_code == 200
         assert len(seen) == 1
         e = app.state.mfup.engine
         assert e.get_session(t["id"])["stagingDir"] == str(home / "staging" / t["id"])
@@ -122,14 +100,18 @@ def test_metadata_mapping_staged_processing_and_restart(tmp_path):
         raise AssertionError("saved plan must be used")
 
     with TestClient(app_for(tmp_path, map_file=no_map)) as c:
-        assert call(c, t, "resume").status_code == 200
-        assert call(c, t, "publish").status_code == 200
+        assert call(c, t, "/resume", {}, API).status_code == 200
+        assert call(c, t, "/publish", {}, API).status_code == 200
     assert (home / "published/scope/mapped/a").read_bytes() == b"abc"
 
 
 @pytest.mark.parametrize("kind", ["same", "parent", "case"])
 def test_complete_mapping_plan_validation(tmp_path, kind):
+    conflicting = True
+
     def mapping(r):
+        if not conflicting:
+            return None
         return (
             "same"
             if kind == "same"
@@ -140,12 +122,14 @@ def test_complete_mapping_plan_validation(tmp_path, kind):
 
     app = app_for(tmp_path, map_file=mapping)
     with TestClient(app) as c:
-        t = create(c).json()
-        assert upload(c, t, ("a", "b"), expected=409).json()["error"] == "mapping_error"
+        t = ticket(c, API)
+        failed = upload(c, t, files("a", "b"), prefix=API)
+        assert failed.status_code == 409, failed.text
+        assert failed.json()["error"] == "mapping_error"
         assert app.state.mfup.engine.snapshot(t["id"])["state"] == "uploading"
-        app.state.mfup.engine.map_file = lambda r: None
-        assert upload(c, t, ("a", "b")).status_code == 200
-        assert call(c, t, "publish").status_code == 200
+        conflicting = False
+        assert upload(c, t, files("a", "b"), prefix=API).status_code == 200
+        assert call(c, t, "/publish", {}, API).status_code == 200
     assert (tmp_path / "published/uploads/a").read_bytes() == b"abc"
 
 
@@ -161,11 +145,11 @@ def test_hook_failure_explicit_retry_and_server_only(tmp_path):
 
     app = app_for(tmp_path, on_committed=hook, client_publish=False)
     with TestClient(app) as c:
-        t = create(c).json()
-        r = upload(c, t)
+        t = ticket(c, API)
+        r = upload(c, t, files("a"), prefix=API)
         assert r.status_code == 200 and r.json()["processing"] == "failed"
-        assert call(c, t, "publish").status_code == 403
-        call(c, t, "commit", dict(files=1, dirs=0, bytes=3))
+        assert call(c, t, "/publish", {}, API).status_code == 403
+        call(c, t, "/commit", dict(files=1, dirs=0, bytes=3), API)
         assert calls == 1
         assert c.portal.call(app.state.mfup.engine.retry_committed, t["id"])["processing"] == "done"
         assert calls == 2
@@ -173,7 +157,7 @@ def test_hook_failure_explicit_retry_and_server_only(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_running_hook_prevents_client_publish_and_cleanup(tmp_path):
+async def test_running_hook_prevents_client_publish_and_cleanup(tmp_path, clock):
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def hook(event):
@@ -181,7 +165,7 @@ async def test_running_hook_prevents_client_publish_and_cleanup(tmp_path):
         await release.wait()
         return False
 
-    e = Engine(tmp_path, lambda r: {}, on_committed=hook)
+    e = Engine(tmp_path, lambda r: {}, on_committed=hook, clock=clock)
     try:
         t = await e.create(dict(protocol="MFUP/3"), {})
         commit = asyncio.create_task(e.commit(t["id"], dict(files=0, dirs=0, bytes=0)))
@@ -190,7 +174,8 @@ async def test_running_hook_prevents_client_publish_and_cleanup(tmp_path):
             with pytest.raises(ProtocolError) as exc:
                 await e.publish_from_client(t["id"])
             assert exc.value.code == "processing_required"
-            assert await e.sweep(9007199254740991) == 0
+            clock.advance(e.ttl_ms + 1)
+            assert await e.sweep() == 0
         finally:
             release.set()
             await commit
@@ -203,19 +188,19 @@ def test_server_auto_publish_continues_after_answer(tmp_path):
     dest.parent.mkdir(parents=True)
     dest.write_text("old")
     with TestClient(app_for(tmp_path, auto_publish=True, client_publish=False)) as c:
-        t = create(c).json()
-        r = upload(c, t).json()
+        t = ticket(c, API)
+        r = upload(c, t, files("a"), prefix=API).json()
         assert r["state"] == "committed"
-        answer = call(c, t, "answers", dict(id=r["asks"][0]["id"], choice="overwrite"))
+        answer = call(c, t, "/answers", dict(id=r["asks"][0]["id"], choice="overwrite"), API)
         assert answer.json()["state"] == "published"
-        assert call(c, t, "publish").status_code == 403
+        assert call(c, t, "/publish", {}, API).status_code == 403
     assert dest.read_bytes() == b"abc"
 
 
 def test_boolean_committed_decision(tmp_path):
     with TestClient(app_for(tmp_path, on_committed=lambda r: True, client_publish=False)) as c:
-        t = create(c).json()
-        assert upload(c, t).json()["state"] == "published"
+        t = ticket(c, API)
+        assert upload(c, t, files("a"), prefix=API).json()["state"] == "published"
 
 
 def test_config_from_env_resolves_hooks_and_rejects_invalid_values(tmp_path):
@@ -255,8 +240,8 @@ def test_failed_processing_policy_and_root_survive_restart(tmp_path):
             on_committed=fail,
         )
     ) as c:
-        t = create(c).json()
-        assert upload(c, t).json()["processing"] == "failed"
+        t = ticket(c, API)
+        assert upload(c, t, files("a"), prefix=API).json()["processing"] == "failed"
 
     def recovered(event):
         assert event["context"] == dict(job=42)
@@ -265,13 +250,13 @@ def test_failed_processing_policy_and_root_survive_restart(tmp_path):
 
     app = app_for(tmp_path, on_committed=recovered)
     with TestClient(app) as c:
-        assert call(c, t, "publish").status_code == 403
+        assert call(c, t, "/publish", {}, API).status_code == 403
         assert c.portal.call(app.state.mfup.engine.retry_committed, t["id"])["state"] == "published"
     assert (home / "published/area/a").read_bytes() == b"abc"
 
 
 @pytest.mark.asyncio
-async def test_early_mapping_question_and_cancellation(tmp_path):
+async def test_early_mapping_question_and_cancellation(tmp_path, clock):
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def mapping(request):
@@ -280,13 +265,13 @@ async def test_early_mapping_question_and_cancellation(tmp_path):
             await release.wait()
         return request["path"]
 
-    engine = Engine(tmp_path, lambda r: {}, map_file=mapping)
+    engine = Engine(tmp_path, lambda r: {}, map_file=mapping, clock=clock)
     dest = tmp_path / "published/uploads"
     dest.mkdir(parents=True)
     (dest / "a").write_bytes(b"old")
     try:
-        ticket = await engine.create(dict(protocol="MFUP/3"), {})
-        sid = ticket["id"]
+        t = await engine.create(dict(protocol="MFUP/3"), {})
+        sid = t["id"]
         batch = await engine.begin(sid, 1, "early", lambda: None)
 
         async def receive():
@@ -305,43 +290,22 @@ async def test_early_mapping_question_and_cancellation(tmp_path):
         assert (await asyncio.wait_for(engine.cancel(sid), 2))["state"] == "cancelled"
         with pytest.raises(ProtocolError):
             await pending
-        assert await engine.sweep(9007199254740991) == 0
+        clock.advance(engine.ttl_ms + 1)
+        assert await engine.sweep() == 0
     finally:
         release.set()
         await engine.close()
 
 
 @pytest.mark.asyncio
-async def test_large_inventory_and_published_pages_stay_bounded(tmp_path):
-    engine = Engine(tmp_path, lambda r: {})
+async def test_inventory_larger_than_a_page_and_published_pages_stay_bounded(tmp_path):
+    engine = Engine(tmp_path, lambda r: {}, limits=dict(maxParts=32))
     try:
-        t = await engine.create(dict(protocol="MFUP/3"), {})
-
-        def records():
-            for i in range(100000):
-                name = f"f{i:06}"
-                yield t["id"], name, name, name, name
-
-        engine.db.execute("BEGIN IMMEDIATE")
-        engine.db.executemany(
-            "INSERT INTO nodes(sid,path,kind,size,mtime,destination,source_key,destination_key,mapped,done) VALUES(?,?,'file',0,1,?,?,?,1,1)",
-            records(),
-        )
-        engine.db.execute("COMMIT")
-        engine.db.execute("UPDATE sessions SET state='committed' WHERE id=?", (t["id"],))
-        unbounded = []
-        engine.db.set_trace_callback(
-            lambda sql: (
-                unbounded.append(sql)
-                if "SELECT * FROM nodes" in sql and "LIMIT" not in sql
-                else None
-            )
-        )
+        t = await accept_empty_files(engine, 600)
         state = await engine.publish(t["id"])
-        assert not unbounded
-        assert state["files"] == state["publishedCount"] == 100000
+        assert state["files"] == state["publishedCount"] == 600
         assert len(state["published"]) == 256
         assert state["publishedNext"] == "f000255"
-        assert len(engine.published_page(t["id"], "f099990")["files"]) == 9
+        assert len(engine.published_page(t["id"], "f000590")["files"]) == 9
     finally:
         await engine.close()

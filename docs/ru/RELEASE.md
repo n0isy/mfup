@@ -18,7 +18,7 @@ npm run build
 npm test
 npm run pack:check
 python -m pip install build twine ./server/mfup-core './server/mfup-fastapi[dev]'
-python -m pytest server/tests -q
+python -m pytest -q -m "not load"
 mkdir -p dist-npm dist-py
 npm pack -w @mfup/client -w @mfup/react -w @mfup/server --pack-destination dist-npm
 python scripts/build-python.py dist-py
@@ -30,9 +30,9 @@ Npm tarballs содержат скомпилированный JavaScript, об�
 
 ## CI/CD
 
-[Release.yml](../../.github/workflows/release.yml) запускается тегами v3.* или вручную. Сначала выполняется полная переиспользуемая CI-матрица. Build job собирает и валидирует архивы, сохраняет npm/Python artifacts.
+[Release.yml](../../.github/workflows/release.yml) запускается тегами v3.* или вручную. Сначала на одном коммите выполняются два переиспользуемых workflow: быстрый уровень из [ci.yml](../../.github/workflows/ci.yml) (группа jobs `checks`) и все дорогие наборы из [expensive.yml](../../.github/workflows/expensive.yml) (группа jobs `expensive`: браузеры, хранилище, упаковка npm и Python, нагрузка). Build job ждёт оба, собирает и валидирует архивы (`npm pack`, сборка Python, twine check, `check-artifacts.py`) без повторного прогона тестов и сохраняет npm/Python artifacts. Уровни тестов описаны в [Тестировании](TESTING.md).
 
-Публикуют tag-запуски. Ручной запуск с artifact_run_id повторяет публикацию существующего релизного запуска. Source job требует успешную сборку и проверки, доступные npm/Python artifacts и тег, указывающий на коммит их исходников. Обычный ручной запуск собирает предварительные архивы. Npm/PyPI jobs используют окружение GitHub release и OIDC с id-token:write. Идентификатор существующего trusted publisher: репозиторий n0isy/mfup, workflow release.yml, environment release. Пароли реестров в репозитории не хранятся. Npm использует Node 24 и npm 11; стабильные пакеты публикуются в latest с provenance. Существующие версии при повторе пропускаются. PyPI использует pypa/gh-action-pypi-publish с пропуском существующих файлов.
+Публикуют tag-запуски. Ручной запуск с artifact_run_id повторяет публикацию существующего релизного запуска. Source job требует успешную сборку, успех всех jobs групп `checks` и `expensive`, наличие каждого дорогого набора, доступные npm/Python artifacts и тег, указывающий на коммит их исходников. Релизный запуск, сделанный до включения дорогих наборов в release.yml, не содержит jobs `expensive` и повторно опубликован быть не может; нужен новый тег. Обычный ручной запуск собирает предварительные архивы. Npm/PyPI jobs используют окружение GitHub release и OIDC с id-token:write. Идентификатор существующего trusted publisher: репозиторий n0isy/mfup, workflow release.yml, environment release. Пароли реестров в репозитории не хранятся. Npm использует Node 24 и npm 11; стабильные пакеты публикуются в latest с provenance. Существующие версии при повторе пропускаются. PyPI использует pypa/gh-action-pypi-publish с пропуском существующих файлов.
 
 Verification job обращается к публичным реестрам, проверяет все версии и npm latest, устанавливает пакеты из реестров и запускает независимые consumer-примеры. Публикация подтверждается этим job, а не только успешной сборкой.
 

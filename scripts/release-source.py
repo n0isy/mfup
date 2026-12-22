@@ -8,6 +8,14 @@ import urllib.request
 from pathlib import Path
 
 
+# release.yml calls ci.yml as job "checks" and expensive.yml as job "expensive".
+REQUIRED_GROUPS = {
+    "checks / ": "Release checks are not successful",
+    "expensive / ": "Expensive release suites are not successful",
+}
+EXPENSIVE_SUITES = ("browsers", "storage", "packaging-npm", "packaging-python", "load")
+
+
 def validate_release(run, jobs, artifacts, tag_sha):
     assert run["event"] == "push", "Artifacts must originate from a tag push"
     assert run["path"].split("@")[0] == ".github/workflows/release.yml", "Unexpected workflow"
@@ -17,10 +25,13 @@ def validate_release(run, jobs, artifacts, tag_sha):
     assert any(j["name"] == "build" and j["conclusion"] == "success" for j in jobs), (
         "Build is not successful"
     )
-    checks = [j for j in jobs if j["name"].startswith("checks / ")]
-    assert checks and all(j["conclusion"] == "success" for j in checks), (
-        "Release checks are not successful"
-    )
+    for prefix, message in REQUIRED_GROUPS.items():
+        group = [j for j in jobs if j["name"].startswith(prefix)]
+        assert group and all(j["conclusion"] == "success" for j in group), message
+    for suite in EXPENSIVE_SUITES:
+        assert any(j["name"].startswith(f"expensive / {suite}") for j in jobs), (
+            f"Expensive suite did not run: {suite}"
+        )
     names = {a["name"] for a in artifacts if not a["expired"]}
     assert {"npm", "python"} <= names, "Release artifacts are missing or expired"
     return tag[1:]

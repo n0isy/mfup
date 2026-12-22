@@ -1,14 +1,15 @@
-import { DatabaseSync, type StatementSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { openSqlite, type OpenDatabase } from "./system.js";
 
 export class Store {
   readonly db: DatabaseSync;
   private statements = new Map<string, StatementSync>();
   private closed = false;
-  constructor(base: string) {
+  constructor(base: string, open: OpenDatabase = openSqlite) {
     fs.mkdirSync(base, { recursive: true });
-    this.db = new DatabaseSync(path.join(base, "metadata.sqlite"));
+    this.db = open(path.join(base, "metadata.sqlite"));
     try {
       this.db
         .exec(`PRAGMA busy_timeout=1000; PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;

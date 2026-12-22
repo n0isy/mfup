@@ -1,4 +1,6 @@
 name: ci
+# Fast tier only: local processes, no browsers, Docker, registries or load.
+# Expensive suites run in expensive.yml (manual dispatch and every release).
 on:
   push:
     branches: [main]
@@ -8,7 +10,7 @@ on:
 permissions:
   contents: read
 jobs:
-  unit:
+  fast:
     strategy:
       fail-fast: false
       matrix:
@@ -17,6 +19,7 @@ jobs:
           - { node: "22.13.0", python: "3.10" }
           - { node: "24", python: "3.12" }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -28,68 +31,10 @@ jobs:
           python-version: ${{ matrix.runtime.python }}
       - run: npm ci --no-audit --no-fund
       - run: npm run build
-      - run: npm test
+      - name: Fast TypeScript tests
+        run: npm test
+        timeout-minutes: 10
       - run: python -m pip install ./server/mfup-core "./server/mfup-fastapi[dev]"
-      - run: python -m pytest server/tests -q
-      - run: npm run pack:check
-  browsers:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
-        backend: [node, python]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env:
-      MFUP_BACKEND: ${{ matrix.backend }}
-      MFUP_EXTENDED: "1"
-      PYTHON_BIN: python
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-          cache: npm
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build
-      - run: python -m pip install ./server/mfup-core ./server/mfup-fastapi
-      - run: npx playwright install --with-deps chromium firefox webkit chrome msedge
-      - run: npm run test:e2e
-      - run: npm run test:examples
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: browsers-${{ matrix.os }}-${{ matrix.backend }}
-          path: |
-            playwright-report/
-            test-results/
-          retention-days: 7
-  python-packaging:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - run: python -m pip install build twine
-      - run: python scripts/build-python.py .tmp/dist-py
-      - run: twine check .tmp/dist-py/*
-      - run: python scripts/check-artifacts.py .tmp/dist-py
-      - run: pip install .tmp/dist-py/*.whl httpx
-      - run: python scripts/pack-python-check.py
-
-  storage:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-          cache: npm
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build
-      - run: npm run test:storage
+      - name: Fast Python tests
+        run: python -m pytest -q -m "not load"
+        timeout-minutes: 10

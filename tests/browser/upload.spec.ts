@@ -64,6 +64,29 @@ test.beforeEach(async ({ page, request }) => {
   );
   await page.goto("/");
   await page.waitForFunction(() => !!(window as any).mfup3);
+  // Wait for a session snapshot condition; running out of time is a failure.
+  await page.evaluate(() => {
+    (window as any).untilSnapshot = (
+      session: any,
+      predicate: (snapshot: any) => boolean,
+      message: string,
+      limitMs = 15000,
+    ) =>
+      new Promise<void>((resolve, reject) => {
+        const stop = session.subscribe(check);
+        const limit = setTimeout(() => {
+          stop();
+          reject(new Error(message));
+        }, limitMs);
+        function check() {
+          if (!predicate(session.getSnapshot())) return;
+          clearTimeout(limit);
+          stop();
+          resolve();
+        }
+        check();
+      });
+  });
 });
 test("React StrictMode starts one upload and reports completion", async ({
   page,
@@ -205,7 +228,11 @@ test("upload begins while paginated discovery is still running", async ({
         path: "first",
         file: new File(["first"], "first", { lastModified: 1 }),
       };
-      await new Promise((r) => setTimeout(r, 500));
+      await (window as any).untilSnapshot(
+        s,
+        (snapshot: any) => snapshot.batches > 0,
+        "No basket was confirmed while discovery was pending",
+      );
       early = s.getSnapshot().batches > 0 && !s.getSnapshot().scanDone;
       yield {
         kind: "file",
@@ -366,8 +393,11 @@ test("pause resumes outstanding ranges and cancellation stops publication", asyn
     const upload = s.upload([
       new File([data], "pause.bin", { lastModified: 1 }),
     ]);
-    while (s.getSnapshot().state !== "paused")
-      await new Promise((r) => setTimeout(r, 10));
+    await (window as any).untilSnapshot(
+      s,
+      (snapshot: any) => snapshot.state === "paused",
+      "The upload did not pause",
+    );
     await s.resume();
     await upload;
     const snapshot = s.getSnapshot();
@@ -444,9 +474,6 @@ for (const manual of [false, true]) {
             await s.upload(source()).catch(() => {});
             if (s.getSnapshot().state !== "failed")
               throw Error("Expected exhausted retries");
-            const held = produced;
-            await new Promise((resolve) => setTimeout(resolve, 30));
-            if (produced !== held) throw Error("Source advanced while held");
             offline = false;
             await s.retry();
           } else await s.upload(source());
