@@ -10,9 +10,15 @@ import {
   type Options,
   type Part,
 } from "../../packages/server/src/index.js";
+import { openTestDatabase } from "./storage.js";
 
 export function tempDir(prefix = "mfup-test-") {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
+}
+
+/** Server options for tests: the given options over a test database opener. */
+export function testOptions(options: Options): Options {
+  return { openDatabase: openTestDatabase, ...options };
 }
 
 /** An MFUP server on an ephemeral local port; restart() keeps the address. */
@@ -29,7 +35,7 @@ export class RunningServer {
     this.detach = app.attach(server);
   }
   static async open(options: Options) {
-    const app = createMfup(options);
+    const app = createMfup(testOptions(options));
     let running: RunningServer | undefined;
     const server = createServer(async (req, res) => {
       if (!(await running!.app.handle(req, res))) {
@@ -57,7 +63,7 @@ export class RunningServer {
   async restart(options: Options) {
     this.detach();
     await this.app.close();
-    this.app = createMfup(options);
+    this.app = createMfup(testOptions(options));
     this.detach = this.app.attach(this.server);
   }
   async close() {

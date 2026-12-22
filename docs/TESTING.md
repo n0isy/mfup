@@ -26,7 +26,7 @@ python -m pytest -q -m "not load"
 
 The tier is selected by category: vitest includes `tests/unit` and `tests/load`, and load tests skip themselves; pytest collects `server/tests` and `scripts/tests` (`pytest.ini`) and CI deselects the `load` marker. A new test in these directories joins CI automatically. CI runs the tier on Linux, Windows and macOS with Node 22.13/Python 3.10 and Node 24/Python 3.12. Each test step has a 10-minute budget (`timeout-minutes`); vitest stops a single test after 5 seconds.
 
-Fast tests do not wait for real time. Client and server code receive a clock; tests pass the manual clock from `tests/support` or `server/tests/support.py` and advance it, so ten hours of retries, expiry and backoff complete immediately. Storage faults come from injected file operations and a test-owned SQLite connection with a page quota. Shared helpers live in `tests/support/` and `server/tests/support.py` with `conftest.py`.
+Fast tests do not wait for real time. Client and server code receive a clock; tests pass the manual clock from `tests/support` or `server/tests/support.py` and advance it, so ten hours of retries, expiry and backoff complete immediately. Storage faults come from injected file operations and a test-owned SQLite connection with a page quota. Test servers open SQLite with `PRAGMA synchronous=OFF`: writes reach the operating system without a device flush per commit, which costs tens of milliseconds on Windows; power loss is not part of these tests. Shared helpers live in `tests/support/` and `server/tests/support.py` with `conftest.py`.
 
 ## Load
 
@@ -35,7 +35,7 @@ MFUP_LOAD=1 npm run test:load
 MFUP_LOAD=1 python -m pytest -q -m load
 ```
 
-Without `MFUP_LOAD=1` these tests are reported as skipped with the command that enables them. The fast tier keeps the same scenarios at a smaller scale: 40 files with `maxReady: 16` and 600 nodes against the 256-path page.
+Without `MFUP_LOAD=1` these tests are reported as skipped with the command that enables them. The fast tier keeps the stream scenarios at a smaller scale (40 files with `maxReady: 16`) and a 12-file inventory read through the published page and its cursor. The 256-path page cap, a non-null `publishedNext` and publishing more than 256 files across a page boundary are exercised only by the load tier, because every published entry needs a real staged file.
 
 ## Browsers
 
@@ -61,7 +61,7 @@ Protocol tests use local ports 20063–20065; example tests use 20067–20068. S
 - A stream of one million File objects without a consumer list, the 10000-record bound and retry of a retained stream (load tier; scaled in the fast tier).
 - Virtual ten-hour recovery with 1000 retries, including failed receipt probes.
 - Metadata-only early mapping, a question before the manifest finishes mapping and cancellation during a callback.
-- A 100000-node SQLite inventory and published pages capped at 256 paths (load tier; 600 nodes in the fast tier).
+- A 100000-node SQLite inventory and published pages capped at 256 paths (load tier; the fast tier reads a small inventory through the page cursor).
 
 - Bounded incremental enumeration, empty directories, grouped files and six active requests.
 - Native File/Blob payloads without application arrayBuffer reads; exact published bytes.

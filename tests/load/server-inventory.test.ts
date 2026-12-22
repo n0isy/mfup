@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import fs from "node:fs/promises";
 import { Engine } from "../../packages/server/src/index.js";
-import { acceptEmptyFiles, tempDir } from "../support/server.js";
+import { acceptEmptyFiles, tempDir, testOptions } from "../support/server.js";
 
 let base: string | undefined, engine: Engine | undefined;
 afterEach(async () => {
@@ -16,12 +16,14 @@ it("handles a large persisted inventory without materializing all nodes or publi
     "Expensive load test: 100000 accepted files and their publication; run with MFUP_LOAD=1 npm run test:load",
   );
   base = await tempDir("mfup3-inventory-");
-  engine = new Engine({
-    baseDir: base,
-    authorize: () => ({}),
-    sweepIntervalMs: 0,
-    limits: { maxParts: 32 },
-  });
+  engine = new Engine(
+    testOptions({
+      baseDir: base,
+      authorize: () => ({}),
+      sweepIntervalMs: 0,
+      limits: { maxParts: 32 },
+    }),
+  );
   const t = await acceptEmptyFiles(engine, 100000);
   const state = await engine.publish(t.id);
   expect(state.files).toBe(100000);

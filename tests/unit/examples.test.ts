@@ -4,10 +4,16 @@ import path from "node:path";
 import os from "node:os";
 import { createExample } from "../../examples/multiuser-scopes-node/server/server.mjs";
 import { MfupSession } from "@mfup/client";
+import { openTestDatabase } from "../support/storage.js";
 
 let app: ReturnType<typeof createExample>, base: string, url: string;
 async function open(options = {}) {
-  app = createExample({ baseDir: base, sweepIntervalMs: 0, ...options });
+  app = createExample({
+    baseDir: base,
+    sweepIntervalMs: 0,
+    openDatabase: openTestDatabase,
+    ...options,
+  });
   await new Promise<void>((resolve) =>
     app.server.listen(0, "127.0.0.1", resolve),
   );

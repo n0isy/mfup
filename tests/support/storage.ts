@@ -65,10 +65,21 @@ export class FaultyFiles implements FileOps {
   }
 }
 
+/**
+ * The engine's real SQLite database without a device flush on every commit:
+ * writes still reach the operating system, so restarts within a test see them.
+ * Tests do not cover power loss, and a flush costs tens of milliseconds on Windows.
+ */
+export function openTestDatabase(file: string) {
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA synchronous=OFF");
+  return db;
+}
+
 /** Opens the engine's real SQLite connection and lets the test cap its page count. */
 export class QuotaDatabase {
   connection?: DatabaseSync;
-  open = (file: string) => (this.connection = new DatabaseSync(file));
+  open = (file: string) => (this.connection = openTestDatabase(file));
   freeze() {
     const db = this.connection!;
     const pages = (db.prepare("PRAGMA page_count").get() as { page_count: number })

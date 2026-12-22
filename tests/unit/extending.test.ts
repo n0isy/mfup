@@ -381,13 +381,13 @@ it("acknowledges cancellation during metadata mapping and waits for callback cle
   }
 });
 
-it("pages a persisted inventory larger than one published page", async () => {
-  const { app } = await open({ limits: { maxParts: 32 } });
-  const t = await acceptEmptyFiles(app.engine, 600);
+it("reports a persisted inventory on the published page and continues after a cursor", async () => {
+  const { app } = await open({ limits: { maxParts: 4 } });
+  const t = await acceptEmptyFiles(app.engine, 12);
   const state = await app.engine.publish(t.id);
-  expect(state.files).toBe(600);
-  expect(state.publishedCount).toBe(600);
-  expect(state.published).toHaveLength(256);
-  expect(state.publishedNext).toBe("f000255");
-  expect(app.engine.publishedPage(t.id, "f000590").files).toHaveLength(9);
+  expect(state.files).toBe(12);
+  expect(state.publishedCount).toBe(12);
+  expect(state.published).toHaveLength(12);
+  expect(state.publishedNext).toBeNull();
+  expect(app.engine.publishedPage(t.id, "f000002").files).toHaveLength(9);
 });

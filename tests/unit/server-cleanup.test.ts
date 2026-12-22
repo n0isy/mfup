@@ -9,6 +9,7 @@ import {
   closeServers,
   send,
   tempDir,
+  testOptions,
   ticket,
 } from "../support/server.js";
 import { FaultyFiles, ioError } from "../support/storage.js";
@@ -55,12 +56,14 @@ it("keeps the range size consistent across restarts", async () => {
   await server.app.close();
   expect(
     () =>
-      new Engine({
-        baseDir: base,
-        authorize: () => ({}),
-        sweepIntervalMs: 0,
-        limits: { partBytes: 2048 },
-      }),
+      new Engine(
+        testOptions({
+          baseDir: base,
+          authorize: () => ({}),
+          sweepIntervalMs: 0,
+          limits: { partBytes: 2048 },
+        }),
+      ),
   ).toThrow(/part_size_in_use/);
 });
 it("recovers a publication interrupted after its first rename", async () => {

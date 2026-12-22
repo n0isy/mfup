@@ -298,14 +298,14 @@ async def test_early_mapping_question_and_cancellation(tmp_path, clock):
 
 
 @pytest.mark.asyncio
-async def test_inventory_larger_than_a_page_and_published_pages_stay_bounded(tmp_path):
-    engine = Engine(tmp_path, lambda r: {}, limits=dict(maxParts=32))
+async def test_inventory_on_the_published_page_continues_after_a_cursor(tmp_path):
+    engine = Engine(tmp_path, lambda r: {}, limits=dict(maxParts=4))
     try:
-        t = await accept_empty_files(engine, 600)
+        t = await accept_empty_files(engine, 12)
         state = await engine.publish(t["id"])
-        assert state["files"] == state["publishedCount"] == 600
-        assert len(state["published"]) == 256
-        assert state["publishedNext"] == "f000255"
-        assert len(engine.published_page(t["id"], "f000590")["files"]) == 9
+        assert state["files"] == state["publishedCount"] == 12
+        assert len(state["published"]) == 12
+        assert state["publishedNext"] is None
+        assert len(engine.published_page(t["id"], "f000002")["files"]) == 9
     finally:
         await engine.close()

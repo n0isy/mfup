@@ -36,5 +36,5 @@ jobs:
         timeout-minutes: 10
       - run: python -m pip install ./server/mfup-core "./server/mfup-fastapi[dev]"
       - name: Fast Python tests
-        run: python -m pytest -q -m "not load"
+        run: python -m pytest -q -m "not load" --durations=10
         timeout-minutes: 10
